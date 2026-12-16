@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 #
-# CloudHostingSetup.com - customer project setup
+# CloudHostingSetup.com - Google Cloud initial setup
 #
-# Run this in Google Cloud Shell, signed in as the owner of the project.
-# It gives CloudHostingSetup.com the access it needs to build and manage
-# your website server (VM) in your own Google Cloud project.
-#
-# What it does:
-#   1. Checks the project exists and has billing turned on
-#   2. If your organization blocks outside accounts ("Domain restricted
+# Run this in Google Cloud Shell. It asks a couple of simple questions and:
+#   1. Creates a Google Cloud project for your website (or uses one you pick)
+#   2. Connects your billing account to it (Google bills you directly)
+#   3. If your organization blocks outside accounts ("Domain restricted
 #      sharing"), adds ONLY CloudHostingSetup.com's Google Workspace to the
 #      allowed list for THIS project. Everything else stays protected.
-#   3. Turns on the Compute Engine API (needed to create servers)
-#   4. Grants support@cloudhostingsetup.com the Editor and
-#      Project IAM Admin roles on this project
+#   4. Turns on the Compute Engine API (needed to create servers)
+#   5. Gives support@cloudhostingsetup.com the Editor and Project IAM Admin
+#      roles on this project
 #
-# It never touches your billing details or payment information.
+# It never sees your payment details.
 #
-# Usage:  bash setup.sh PROJECT_ID
+# Usage:  bash setup.sh              (asks which project to use)
+#         bash setup.sh PROJECT_ID   (uses that project)
 
 set -uo pipefail
 
@@ -28,72 +26,129 @@ CHS_ROLES=("roles/editor" "roles/resourcemanager.projectIamAdmin")
 APIS=("compute.googleapis.com")
 DRS_CONSTRAINT="iam.allowedPolicyMemberDomains"
 MANAGED_DRS_CONSTRAINT="iam.managed.allowedPolicyMembers"
+BILLING_CREATE_URL="https://console.cloud.google.com/billing/create"
 # ---------------------------------------------------------------------------
 
-GREEN=$'\e[32m'; RED=$'\e[31m'; YELLOW=$'\e[33m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
+GREEN=$'\e[32m'; RED=$'\e[31m'; YELLOW=$'\e[33m'; CYAN=$'\e[36m'
+BOLD=$'\e[1m'; RESET=$'\e[0m'
 step()  { echo; echo "${BOLD}==> $*${RESET}"; }
 ok()    { echo "${GREEN}    OK:${RESET} $*"; }
 warn()  { echo "${YELLOW}    NOTE:${RESET} $*"; }
+ask()   { echo; echo "${CYAN}${BOLD}QUESTION:${RESET} $*"; }
 fail()  {
   echo
   echo "${RED}${BOLD}SETUP STOPPED:${RESET} $*"
   echo
-  echo "Nothing harmful was changed. Please send a screenshot of this window"
-  echo "to ${CHS_EMAIL} and we'll help you finish."
+  echo "Nothing harmful was changed. Please take a screenshot of this window"
+  echo "and email it to ${CHS_EMAIL}. We'll help you finish."
   exit 1
 }
 
-PROJECT_ID="${1:-$(gcloud config get-value project 2>/dev/null)}"
-[[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]] && \
-  fail "No project was selected. Run:  bash setup.sh YOUR_PROJECT_ID"
+clear
+echo "${BOLD}Welcome! This sets up your Google Cloud account for CloudHostingSetup.com.${RESET}"
+echo "It takes a few minutes. When it asks a question, type your answer and press Enter."
 
 ME="$(gcloud config get-value account 2>/dev/null)"
 [[ -z "${ME}" ]] && fail "You don't appear to be signed in to Google Cloud."
+ok "Signed in as ${ME}"
 
-echo "${BOLD}CloudHostingSetup.com project setup${RESET}"
-echo "  Project:     ${PROJECT_ID}"
-echo "  Signed in:   ${ME}"
-echo "  Access for:  ${CHS_EMAIL}"
+# 0. Choose or create the project ------------------------------------------
+create_project() {
+  ask "What is your website address? (for example: mybusiness.com)"
+  read -r -p "    Website: " SITE
+  SITE="${SITE,,}"; SITE="${SITE#http://}"; SITE="${SITE#https://}"
+  SITE="${SITE#www.}"; SITE="${SITE%%/*}"; SITE="${SITE// /}"
+  [[ -z "${SITE}" ]] && fail "No website address was entered."
+
+  # Project IDs: 6-30 chars, lowercase letters/digits/hyphens, start with a letter
+  local base
+  base="$(tr -c 'a-z0-9' '-' <<<"${SITE}" | tr -s '-' | sed 's/^-*//; s/-*$//')"
+  [[ "${base}" =~ ^[a-z] ]] || base="site-${base}"
+  base="${base:0:20}"; base="${base%-}"
+
+  local org_args=()
+  mapfile -t ORGS < <(gcloud organizations list --format='value(ID)' 2>/dev/null)
+  (( ${#ORGS[@]} == 1 )) && org_args=(--organization="${ORGS[0]}")
+
+  step "Creating a Google Cloud project for ${SITE}"
+  local candidate
+  for attempt in 1 2 3 4; do
+    if (( attempt == 1 )); then candidate="${base}-web"
+    else candidate="${base}-web-$(( RANDOM % 90000 + 10000 ))"; fi
+    if gcloud projects create "${candidate}" --name="${base} website" \
+         "${org_args[@]}" --quiet >/dev/null 2>&1; then
+      PROJECT_ID="${candidate}"
+      ok "Created project ${PROJECT_ID}"
+      return
+    fi
+  done
+  fail "Couldn't create a project for ${SITE}."
+}
+
+PROJECT_ID="${1:-}"
+if [[ -z "${PROJECT_ID}" ]]; then
+  mapfile -t PROJS < <(gcloud projects list --sort-by=createTime \
+    --format='value(projectId)' 2>/dev/null)
+  if (( ${#PROJS[@]} == 0 )); then
+    create_project
+  else
+    ask "Which Google Cloud project should we use for your website?"
+    for i in "${!PROJS[@]}"; do
+      echo "      $((i + 1))) ${PROJS[$i]}"
+    done
+    echo "      N) Create a new project"
+    read -r -p "    Type a number (or N) and press Enter: " CHOICE
+    if [[ "${CHOICE,,}" == n* ]]; then
+      create_project
+    elif [[ "${CHOICE}" =~ ^[0-9]+$ ]] && (( CHOICE >= 1 && CHOICE <= ${#PROJS[@]} )); then
+      PROJECT_ID="${PROJS[$((CHOICE - 1))]}"
+    else
+      fail "That wasn't one of the choices listed."
+    fi
+  fi
+fi
 
 gcloud config set project "${PROJECT_ID}" >/dev/null 2>&1
-
-# 1. Project and billing --------------------------------------------------
-step "Checking your project"
 gcloud projects describe "${PROJECT_ID}" --format='value(projectId)' >/dev/null 2>&1 \
   || fail "Project '${PROJECT_ID}' wasn't found, or your account can't open it."
-ok "Project found"
+ok "Using project ${PROJECT_ID}"
 
-BILLING_CREATE_URL="https://console.cloud.google.com/billing/create"
+# 1. Billing ----------------------------------------------------------------
+step "Checking billing"
 BILLING="$(gcloud billing projects describe "${PROJECT_ID}" \
   --format='value(billingEnabled)' 2>/dev/null)"
 if [[ "${BILLING,,}" == "true" ]]; then
-  ok "Billing is on"
+  ok "Billing is already connected"
 else
-  warn "This project isn't connected to a billing account yet. Let's fix that."
   # Billing accounts this person can use: "<id><TAB><name>"
-  mapfile -t ACCTS < <(gcloud billing accounts list --filter='open=true' \
-    --format='value(name,displayName)' 2>/dev/null)
-
-  if (( ${#ACCTS[@]} == 0 )); then
-    fail "You don't have a billing account yet. Open this link, add a payment
-method, then run this setup again:
-
-    ${BILLING_CREATE_URL}
-
-Google bills you directly. CloudHostingSetup.com never sees your card."
-  fi
+  for attempt in 1 2 3; do
+    mapfile -t ACCTS < <(gcloud billing accounts list --filter='open=true' \
+      --format='value(name,displayName)' 2>/dev/null)
+    (( ${#ACCTS[@]} > 0 )) && break
+    (( attempt == 3 )) && fail "We still can't find a billing account."
+    echo
+    warn "You need a billing account. This is where you add your credit card."
+    warn "Google bills you directly. CloudHostingSetup.com never sees your card."
+    echo
+    echo "    1. Click this link (it opens a new tab):"
+    echo "       ${BOLD}${BILLING_CREATE_URL}${RESET}"
+    echo "    2. Follow Google's steps to add your payment method."
+    echo "    3. When you're finished, CLOSE that tab. You'll be back here."
+    echo
+    read -r -p "    Then press Enter here to continue... " _
+  done
 
   if (( ${#ACCTS[@]} == 1 )); then
     CHOICE=1
-    echo "    We found your billing account: $(cut -f2 <<<"${ACCTS[0]}")"
-    read -r -p "    Connect it to project ${PROJECT_ID}? [Y/n] " ANSWER
-    [[ "${ANSWER,,}" == n* ]] && fail "Billing is required to create a server."
+    ask "We found your billing account: $(cut -f2 <<<"${ACCTS[0]}")"
+    read -r -p "    Connect it to your website project? Type Y and press Enter: " ANSWER
+    [[ "${ANSWER,,}" == n* ]] && fail "A billing account is required to create a server."
   else
-    echo "    You have more than one billing account:"
+    ask "You have more than one billing account. Which one should pay for this website?"
     for i in "${!ACCTS[@]}"; do
       echo "      $((i + 1))) $(cut -f2 <<<"${ACCTS[$i]}")"
     done
-    read -r -p "    Type the number of the one to use and press Enter: " CHOICE
+    read -r -p "    Type a number and press Enter: " CHOICE
     [[ "${CHOICE}" =~ ^[0-9]+$ ]] && (( CHOICE >= 1 && CHOICE <= ${#ACCTS[@]} )) \
       || fail "That wasn't one of the numbers listed."
   fi
@@ -219,6 +274,9 @@ done
 echo
 echo "${GREEN}${BOLD}ALL DONE!${RESET}"
 echo
-echo "CloudHostingSetup.com now has access to project: ${BOLD}${PROJECT_ID}${RESET}"
-echo "Please email ${CHS_EMAIL} with your project ID (${PROJECT_ID})"
-echo "so we can start building your server."
+echo "CloudHostingSetup.com now has access to set up your website server."
+echo
+echo "  ${BOLD}Your project ID is:  ${CYAN}${PROJECT_ID}${RESET}"
+echo
+echo "Last step: email that project ID to ${BOLD}${CHS_EMAIL}${RESET}"
+echo "We'll take it from here."

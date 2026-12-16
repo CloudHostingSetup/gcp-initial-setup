@@ -11,7 +11,8 @@ When Cloud Shell asks whether you **trust** this repository, choose
 
 ## What the setup does
 
-- Checks that your project exists and has billing turned on
+- Creates a Google Cloud project for your website (or uses one you choose)
+- Connects your billing account to it (Google bills you directly)
 - If your organization only allows its own accounts (Google's default for new
   organizations), adds **only** CloudHostingSetup.com to the allowed list for
   this one project
