@@ -35,6 +35,9 @@ the black window, then press **Enter** on your keyboard.
 **4.** The setup will ask you a few simple questions in the black window.
 Type your answer and press **Enter** after each one:
 
+* **Which project to use** (only if you already have projects). If you
+  already created a project for your website, type the number next to its
+  name. If not, type the letter `N`.
 * **Your website address**, for example `mybusiness.com`
 * **Which billing account to use.** Type `Y` and press Enter.
 

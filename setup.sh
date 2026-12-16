@@ -48,7 +48,7 @@ clear
 echo "${BOLD}Welcome! This sets up your Google Cloud account for CloudHostingSetup.com.${RESET}"
 echo "It takes a few minutes. When it asks a question, type your answer and press Enter."
 
-ME="$(gcloud config get-value account 2>/dev/null)"
+ME="$(gcloud --quiet config get-value account 2>/dev/null)"
 [[ -z "${ME}" ]] && fail "You don't appear to be signed in to Google Cloud."
 ok "Signed in as ${ME}"
 
@@ -67,7 +67,7 @@ create_project() {
   base="${base:0:20}"; base="${base%-}"
 
   local org_args=()
-  mapfile -t ORGS < <(gcloud organizations list --format='value(ID)' 2>/dev/null)
+  mapfile -t ORGS < <(gcloud --quiet organizations list --format='value(ID)' 2>/dev/null)
   (( ${#ORGS[@]} == 1 )) && org_args=(--organization="${ORGS[0]}")
 
   step "Creating a Google Cloud project for ${SITE}"
@@ -87,16 +87,19 @@ create_project() {
 
 PROJECT_ID="${1:-}"
 if [[ -z "${PROJECT_ID}" ]]; then
-  mapfile -t PROJS < <(gcloud projects list --sort-by=createTime \
+  mapfile -t PROJS < <(gcloud --quiet projects list --sort-by=createTime \
     --format='value(projectId)' 2>/dev/null)
   if (( ${#PROJS[@]} == 0 )); then
     create_project
   else
     ask "Which Google Cloud project should we use for your website?"
+    echo "    If you already created a project for your website, type the number"
+    echo "    next to its name. If not, type the letter N. Then press Enter."
+    echo
+    echo "      N) Create a new project"
     for i in "${!PROJS[@]}"; do
       echo "      $((i + 1))) ${PROJS[$i]}"
     done
-    echo "      N) Create a new project"
     read -r -p "    Type a number (or N) and press Enter: " CHOICE
     if [[ "${CHOICE,,}" == n* ]]; then
       create_project
@@ -108,21 +111,27 @@ if [[ -z "${PROJECT_ID}" ]]; then
   fi
 fi
 
-gcloud config set project "${PROJECT_ID}" >/dev/null 2>&1
-gcloud projects describe "${PROJECT_ID}" --format='value(projectId)' >/dev/null 2>&1 \
+gcloud --quiet config set project "${PROJECT_ID}" >/dev/null 2>&1
+gcloud --quiet projects describe "${PROJECT_ID}" --format='value(projectId)' >/dev/null 2>&1 \
   || fail "Project '${PROJECT_ID}' wasn't found, or your account can't open it."
 ok "Using project ${PROJECT_ID}"
 
+step "Getting your project ready (about 30 seconds)"
+gcloud services enable cloudbilling.googleapis.com orgpolicy.googleapis.com \
+  cloudresourcemanager.googleapis.com --project="${PROJECT_ID}" --quiet >/dev/null 2>&1 \
+  || fail "Couldn't turn on the Google services this setup needs."
+ok "Project is ready"
+
 # 1. Billing ----------------------------------------------------------------
 step "Checking billing"
-BILLING="$(gcloud billing projects describe "${PROJECT_ID}" \
+BILLING="$(gcloud --quiet billing projects describe "${PROJECT_ID}" \
   --format='value(billingEnabled)' 2>/dev/null)"
 if [[ "${BILLING,,}" == "true" ]]; then
   ok "Billing is already connected"
 else
   # Billing accounts this person can use: "<id><TAB><name>"
   for attempt in 1 2 3; do
-    mapfile -t ACCTS < <(gcloud billing accounts list --filter='open=true' \
+    mapfile -t ACCTS < <(gcloud --quiet billing accounts list --filter='open=true' \
       --format='value(name,displayName)' 2>/dev/null)
     (( ${#ACCTS[@]} > 0 )) && break
     (( attempt == 3 )) && fail "We still can't find a billing account."
@@ -155,7 +164,7 @@ else
 
   ACCT_ID="$(cut -f1 <<<"${ACCTS[$((CHOICE - 1))]}")"
   ACCT_ID="${ACCT_ID#billingAccounts/}"
-  gcloud billing projects link "${PROJECT_ID}" --billing-account="${ACCT_ID}" \
+  gcloud --quiet billing projects link "${PROJECT_ID}" --billing-account="${ACCT_ID}" \
     >/dev/null 2>&1 \
     || fail "Couldn't connect the billing account to this project. You may
 need to be an administrator of that billing account."
@@ -164,7 +173,7 @@ fi
 
 # 2. Domain restricted sharing --------------------------------------------
 step "Checking your organization's sharing rules"
-ORG_ID="$(gcloud projects get-ancestors "${PROJECT_ID}" \
+ORG_ID="$(gcloud --quiet projects get-ancestors "${PROJECT_ID}" \
   --format='csv[no-heading](id,type)' 2>/dev/null \
   | awk -F, '$2=="organization"{print $1}')"
 
@@ -174,14 +183,14 @@ else
   ok "Organization ${ORG_ID}"
 
   # Newer managed version of the rule: can't be safely changed by script.
-  MANAGED="$(gcloud org-policies describe "${MANAGED_DRS_CONSTRAINT}" \
+  MANAGED="$(gcloud --quiet org-policies describe "${MANAGED_DRS_CONSTRAINT}" \
     --project="${PROJECT_ID}" --effective --format=json 2>/dev/null || true)"
   if grep -q '"enforce": true' <<<"${MANAGED}"; then
     fail "Your organization uses the newer '${MANAGED_DRS_CONSTRAINT}' sharing
 rule, which needs a manual change."
   fi
 
-  EFFECTIVE="$(gcloud org-policies describe "${DRS_CONSTRAINT}" \
+  EFFECTIVE="$(gcloud --quiet org-policies describe "${DRS_CONSTRAINT}" \
     --project="${PROJECT_ID}" --effective --format=json 2>/dev/null || true)"
 
   # Decide: none | already | needed
@@ -250,7 +259,7 @@ fi
 
 # 3. APIs -----------------------------------------------------------------
 step "Turning on the services needed to create servers (about a minute)"
-gcloud services enable "${APIS[@]}" --project="${PROJECT_ID}" --quiet \
+gcloud services enable "${APIS[@]}" --project="${PROJECT_ID}" --quiet >/dev/null 2>&1 \
   || fail "Couldn't turn on: ${APIS[*]}"
 ok "Enabled: ${APIS[*]}"
 
