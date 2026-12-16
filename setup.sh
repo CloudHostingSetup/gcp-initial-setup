@@ -63,14 +63,49 @@ gcloud projects describe "${PROJECT_ID}" --format='value(projectId)' >/dev/null 
   || fail "Project '${PROJECT_ID}' wasn't found, or your account can't open it."
 ok "Project found"
 
+BILLING_CREATE_URL="https://console.cloud.google.com/billing/create"
 BILLING="$(gcloud billing projects describe "${PROJECT_ID}" \
   --format='value(billingEnabled)' 2>/dev/null)"
-if [[ "${BILLING,,}" != "true" ]]; then
-  fail "Billing isn't turned on for this project yet. In the Google Cloud
-console, open Billing, link a billing account to '${PROJECT_ID}', then run
-this again."
+if [[ "${BILLING,,}" == "true" ]]; then
+  ok "Billing is on"
+else
+  warn "This project isn't connected to a billing account yet. Let's fix that."
+  # Billing accounts this person can use: "<id><TAB><name>"
+  mapfile -t ACCTS < <(gcloud billing accounts list --filter='open=true' \
+    --format='value(name,displayName)' 2>/dev/null)
+
+  if (( ${#ACCTS[@]} == 0 )); then
+    fail "You don't have a billing account yet. Open this link, add a payment
+method, then run this setup again:
+
+    ${BILLING_CREATE_URL}
+
+Google bills you directly. CloudHostingSetup.com never sees your card."
+  fi
+
+  if (( ${#ACCTS[@]} == 1 )); then
+    CHOICE=1
+    echo "    We found your billing account: $(cut -f2 <<<"${ACCTS[0]}")"
+    read -r -p "    Connect it to project ${PROJECT_ID}? [Y/n] " ANSWER
+    [[ "${ANSWER,,}" == n* ]] && fail "Billing is required to create a server."
+  else
+    echo "    You have more than one billing account:"
+    for i in "${!ACCTS[@]}"; do
+      echo "      $((i + 1))) $(cut -f2 <<<"${ACCTS[$i]}")"
+    done
+    read -r -p "    Type the number of the one to use and press Enter: " CHOICE
+    [[ "${CHOICE}" =~ ^[0-9]+$ ]] && (( CHOICE >= 1 && CHOICE <= ${#ACCTS[@]} )) \
+      || fail "That wasn't one of the numbers listed."
+  fi
+
+  ACCT_ID="$(cut -f1 <<<"${ACCTS[$((CHOICE - 1))]}")"
+  ACCT_ID="${ACCT_ID#billingAccounts/}"
+  gcloud billing projects link "${PROJECT_ID}" --billing-account="${ACCT_ID}" \
+    >/dev/null 2>&1 \
+    || fail "Couldn't connect the billing account to this project. You may
+need to be an administrator of that billing account."
+  ok "Billing account connected"
 fi
-ok "Billing is on"
 
 # 2. Domain restricted sharing --------------------------------------------
 step "Checking your organization's sharing rules"
