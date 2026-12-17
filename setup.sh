@@ -51,8 +51,13 @@ g() {
 fail()  {
   echo
   echo "${RED}${BOLD}SETUP STOPPED:${RESET} $*"
-  local detail
-  detail="$(grep -v '^[[:space:]]*$' "${ERR_FILE}" 2>/dev/null | tail -n 4)"
+  local detail last
+  # gcloud puts its main "ERROR: ..." line first, then details; show that
+  # line plus the final summary line (if different).
+  detail="$(grep -m1 '^ERROR:' "${ERR_FILE}" 2>/dev/null)"
+  last="$(grep -v '^[[:space:]]*$' "${ERR_FILE}" 2>/dev/null | tail -n 1)"
+  [[ -n "${last}" && "${last}" != "${detail}" ]] && detail="${detail:+${detail}
+}${last}"
   if [[ -n "${detail}" ]]; then
     echo
     echo "    Google's message:"
@@ -280,8 +285,18 @@ fi
 
 # 3. APIs -----------------------------------------------------------------
 step "Turning on the services needed to create servers (about a minute)"
-g services enable "${APIS[@]}" --project="${PROJECT_ID}" >/dev/null \
-  || fail "Couldn't turn on: ${APIS[*]}"
+# Right after billing is connected, Google can take a minute or two before
+# it lets these services turn on, so try again for a while before stopping.
+ENABLED=""
+for i in $(seq 1 8); do
+  if g services enable "${APIS[@]}" --project="${PROJECT_ID}" >/dev/null; then
+    ENABLED=1; break
+  fi
+  (( i == 8 )) && break
+  echo "    Google is still getting this ready. Waiting... (${i}/8)"
+  sleep 20
+done
+[[ -z "${ENABLED}" ]] && fail "Couldn't turn on: ${APIS[*]}"
 ok "Enabled: ${APIS[*]}"
 
 # 4. Grant CHS access -----------------------------------------------------
