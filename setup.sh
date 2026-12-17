@@ -35,12 +35,33 @@ step()  { echo; echo "${BOLD}==> $*${RESET}"; }
 ok()    { echo "${GREEN}    OK:${RESET} $*"; }
 warn()  { echo "${YELLOW}    NOTE:${RESET} $*"; }
 ask()   { echo; echo "${CYAN}${BOLD}QUESTION:${RESET} $*"; }
+
+# Run gcloud (always --quiet). Its error text is kept in ERR_FILE so that,
+# if the setup stops, we can show Google's actual message. A successful call
+# clears it, so ERR_FILE only ever holds the most recent failure.
+ERR_FILE="$(mktemp)"
+trap 'rm -f "${ERR_FILE}"' EXIT
+g() {
+  gcloud --quiet "$@" 2>"${ERR_FILE}"
+  local rc=$?
+  (( rc == 0 )) && : >"${ERR_FILE}"
+  return "${rc}"
+}
+
 fail()  {
   echo
   echo "${RED}${BOLD}SETUP STOPPED:${RESET} $*"
+  local detail
+  detail="$(grep -v '^[[:space:]]*$' "${ERR_FILE}" 2>/dev/null | tail -n 4)"
+  if [[ -n "${detail}" ]]; then
+    echo
+    echo "    Google's message:"
+    sed 's/^/    /' <<<"${detail}"
+  fi
   echo
-  echo "Nothing harmful was changed. Please take a screenshot of this window"
-  echo "and email it to ${CHS_EMAIL}. We'll help you finish."
+  echo "Some steps may already be done. Nothing is broken."
+  echo "Please take a screenshot of this window and email it to"
+  echo "${CHS_EMAIL}. We'll help you finish."
   exit 1
 }
 
@@ -75,8 +96,8 @@ create_project() {
   for attempt in 1 2 3 4; do
     if (( attempt == 1 )); then candidate="${base}-web"
     else candidate="${base}-web-$(( RANDOM % 90000 + 10000 ))"; fi
-    if gcloud projects create "${candidate}" --name="${base} website" \
-         "${org_args[@]}" --quiet >/dev/null 2>&1; then
+    if g projects create "${candidate}" --name="${base} website" \
+         "${org_args[@]}" >/dev/null; then
       PROJECT_ID="${candidate}"
       ok "Created project ${PROJECT_ID}"
       return
@@ -112,13 +133,13 @@ if [[ -z "${PROJECT_ID}" ]]; then
 fi
 
 gcloud --quiet config set project "${PROJECT_ID}" >/dev/null 2>&1
-gcloud --quiet projects describe "${PROJECT_ID}" --format='value(projectId)' >/dev/null 2>&1 \
+g projects describe "${PROJECT_ID}" --format='value(projectId)' >/dev/null \
   || fail "Project '${PROJECT_ID}' wasn't found, or your account can't open it."
 ok "Using project ${PROJECT_ID}"
 
 step "Getting your project ready (about 30 seconds)"
-gcloud services enable cloudbilling.googleapis.com orgpolicy.googleapis.com \
-  cloudresourcemanager.googleapis.com --project="${PROJECT_ID}" --quiet >/dev/null 2>&1 \
+g services enable cloudbilling.googleapis.com orgpolicy.googleapis.com \
+  cloudresourcemanager.googleapis.com --project="${PROJECT_ID}" >/dev/null \
   || fail "Couldn't turn on the Google services this setup needs."
 ok "Project is ready"
 
@@ -164,8 +185,8 @@ else
 
   ACCT_ID="$(cut -f1 <<<"${ACCTS[$((CHOICE - 1))]}")"
   ACCT_ID="${ACCT_ID#billingAccounts/}"
-  gcloud --quiet billing projects link "${PROJECT_ID}" --billing-account="${ACCT_ID}" \
-    >/dev/null 2>&1 \
+  g billing projects link "${PROJECT_ID}" --billing-account="${ACCT_ID}" \
+    >/dev/null \
     || fail "Couldn't connect the billing account to this project. You may
 need to be an administrator of that billing account."
   ok "Billing account connected"
@@ -224,9 +245,9 @@ PY
       warn "Your organization only allows its own accounts (this is Google's default)."
       warn "Adding ONLY CloudHostingSetup.com to the allowed list for this project..."
 
-      gcloud organizations add-iam-policy-binding "${ORG_ID}" \
+      g organizations add-iam-policy-binding "${ORG_ID}" \
         --member="user:${ME}" --role="roles/orgpolicy.policyAdmin" \
-        --condition=None --quiet >/dev/null 2>&1 \
+        --condition=None >/dev/null \
         || fail "Your account couldn't give itself permission to change
 organization policies. Please run this as the organization's administrator."
       ok "Gave ${ME} the Organization Policy Administrator role"
@@ -244,7 +265,7 @@ EOF
       # New permissions can take a minute or two to take effect.
       SET_OK=""
       for i in $(seq 1 12); do
-        if gcloud org-policies set-policy "${POLICY_FILE}" --quiet >/dev/null 2>&1; then
+        if g org-policies set-policy "${POLICY_FILE}" >/dev/null; then
           SET_OK=1; break
         fi
         echo "    Waiting for Google to apply the new permission... (${i}/12)"
@@ -259,7 +280,7 @@ fi
 
 # 3. APIs -----------------------------------------------------------------
 step "Turning on the services needed to create servers (about a minute)"
-gcloud services enable "${APIS[@]}" --project="${PROJECT_ID}" --quiet >/dev/null 2>&1 \
+g services enable "${APIS[@]}" --project="${PROJECT_ID}" >/dev/null \
   || fail "Couldn't turn on: ${APIS[*]}"
 ok "Enabled: ${APIS[*]}"
 
@@ -268,11 +289,16 @@ step "Giving ${CHS_EMAIL} access to this project"
 for ROLE in "${CHS_ROLES[@]}"; do
   GRANTED=""
   for i in $(seq 1 12); do
-    if gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    if g projects add-iam-policy-binding "${PROJECT_ID}" \
          --member="user:${CHS_EMAIL}" --role="${ROLE}" \
-         --condition=None --quiet >/dev/null 2>&1; then
+         --condition=None >/dev/null; then
       GRANTED=1; break
     fi
+    # Only the sharing rule (which can take a few minutes to apply) is worth
+    # waiting for. Any other error won't fix itself, so stop right away.
+    grep -qiE 'permitted customer|allowedPolicyMember|domain restricted' "${ERR_FILE}" \
+      || break
+    (( i == 12 )) && break
     echo "    Waiting for the sharing rule to take effect... (${i}/12)"
     sleep 15
   done
